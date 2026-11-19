@@ -6,6 +6,7 @@ Runs a demo reel's two heaviest steps, **keying the teacher** and the **render**
 python3 cloud/reelcloud.py push   <ID>                      # upload what changed: start it early, in the background
 python3 cloud/reelcloud.py key    <ID> [--part 1] [--slices 12] [--force]
 python3 cloud/reelcloud.py render <ID> [--part 1] [--slices 12]
+python3 cloud/reelcloud.py pull   <ID> [--part 1]             # bring keyed frames down that were left online (no disk room)
 python3 cloud/reelcloud.py clean  <ID>                      # after delivery: delete the project's files online
 ```
 
@@ -30,7 +31,7 @@ The project lives online as bundles on the release `proj-<ID>` of this private r
 | `inbox` | the HeyGen voice + clip | key, join |
 | `pres<N>` | `work/pres<N>/` (keyed teacher); a cloud keying run leaves it as `-sNN` slices | render |
 
-`push` hashes each group's content and uploads only groups that changed, streamed with no temp file. `key` and `render` start a workflow. Each slice machine runs the project's own scripts (`render/key_presenter.py --range`, `src/render.mjs --from --to`), and the join machine runs the project's own `render/mix.py` and `render/append_end.py`. Each run deletes its own files online after downloading. Downloads wait while the disk has less than the download size + 600 MB free.
+`push` hashes each group's content and uploads only groups that changed, streamed with no temp file. `key` and `render` start a workflow. Each slice machine runs the project's own scripts (`render/key_presenter.py --range`, `src/render.mjs --from --to`), and the join machine runs the project's own `render/mix.py` and `render/append_end.py`. Each run deletes its own files online after downloading. Downloads wait while the disk has less than the download size + 600 MB free (`REELCLOUD_MARGIN_GB` changes the 0.6; `REELCLOUD_NOWAIT=1` skips instead, and `pull` fetches later). Projects may sit one folder down (`projects/Already Keyed/<ID>`): bundle names always read `projects/<ID>/…`, and each key slice sends `<name>\t<sha1>` lines so the laptop knows the keyed frames' hash without downloading them.
 
 Linux differences: the 📸 badge uses Google's emoji; numpy/OpenCV are pinned to the laptop's `.venv` versions. Measured on POL-C7-2M-04 (2026-11-19): render SSIM 0.988 against the laptop render, same frame count and loudness; keyed matte within 0.06/255, colour within 1.6/255, slice boundaries frame-exact.
 

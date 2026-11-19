@@ -58,47 +58,65 @@ def group_of(rel):
     return "code"
 
 
-def groups(pid):
+def proj_dir(pid):
+    """projects/<ID>, or projects/<folder>/<ID> (e.g. projects/Already Keyed/<ID>: scaffolds keyed ahead of their job)."""
     P = ROOT / "projects" / pid
+    if P.is_dir():
+        return P
+    found = [d for d in (ROOT / "projects").glob(f"*/{pid}") if d.is_dir()]
+    if len(found) != 1:
+        raise SystemExit(f"project {pid}: {'not found' if not found else 'in several places: ' + ', '.join(map(str, found))}")
+    return found[0]
+
+
+def groups(pid):
+    """{group: [(file, name in the bundle)]}. Names always read projects/<ID>/..., wherever the folder sits on the laptop."""
+    P = proj_dir(pid)
     out = {}
     for f in sorted(P.rglob("*")):
         if f.is_file():
             g = group_of(f.relative_to(P))
             if g:
-                out.setdefault(g, []).append(f)
-    out.setdefault("code", []).append(ROOT / "tools" / "pyq_finish.py")      # imported by render/append_end.py
+                out.setdefault(g, []).append((f, f"projects/{pid}/{f.relative_to(P)}"))
+    out.setdefault("code", []).append((ROOT / "tools" / "pyq_finish.py", "tools/pyq_finish.py"))   # imported by render/append_end.py
     return out
 
 
 CACHE = HERE / ".hashcache.json"
 
 
-def ghash(g, files):
-    """Content hash of a group (paths + bytes). Cached by (path, size, mtime) so a big unchanged group is not re-read."""
-    files = sorted(files, key=lambda f: str(f.relative_to(ROOT)))
-    fp = hashlib.sha1("".join(f"{f.relative_to(ROOT)}\t{f.stat().st_size}\t{f.stat().st_mtime_ns}\n" for f in files).encode()).hexdigest()
+def manifest_hash(lines):
+    """Group hash from "<name>\t<sha1 of the file>" lines: order-free, so a cloud run can send its slices' lines and the hash is
+    known without downloading the files."""
+    return hashlib.sha1(("\n".join(sorted(lines)) + "\n").encode()).hexdigest()[:12]
+
+
+def ghash(g, items):
+    """Content hash of a group. Cached by (name, size, mtime) so a big unchanged group is not re-read."""
+    st = [(f, a, f.stat()) for f, a in items]
+    fp = hashlib.sha1("".join(f"{a}\t{s.st_size}\t{s.st_mtime_ns}\n" for f, a, s in sorted(st, key=lambda x: x[1])).encode()).hexdigest()
     try:
         cache = json.loads(CACHE.read_text())
     except Exception:
         cache = {}
     if cache.get(fp):
         return cache[fp]
-    h = hashlib.sha1()
-    for f in files:
-        h.update(str(f.relative_to(ROOT)).encode() + b"\0")
+    lines = []
+    for f, a, _ in st:
+        h = hashlib.sha1()
         with open(f, "rb") as fh:
             while b := fh.read(1 << 20):
                 h.update(b)
-        h.update(b"\0")
-    cache[fp] = h.hexdigest()[:12]
+        lines.append(f"{a}\t{h.hexdigest()}")
+    cache[fp] = manifest_hash(lines)
     CACHE.write_text(json.dumps(dict(list(cache.items())[-400:])))
     return cache[fp]
 
 
-def write_tar(files, fobj):
+def write_tar(items, fobj):
     with tarfile.open(fileobj=fobj, mode="w|", format=tarfile.PAX_FORMAT, dereference=True) as t:
-        for f in files:
-            t.add(f, arcname=str(f.relative_to(ROOT)), recursive=False)
+        for f, a in items:
+            t.add(f, arcname=a, recursive=False)
 
 
 class Count:
@@ -225,20 +243,53 @@ def watch(run):
         time.sleep(15)
 
 
-def fetch(rel, names, dest):
-    """Download release assets straight into tar -x (no temp file). Waits while the disk could not take them + 600 MB to spare
-    (the laptop's disk runs nearly full and a render on it needs room)."""
+MARGIN = float(os.environ.get("REELCLOUD_MARGIN_GB", "0.6")) * 1e9    # disk that must stay free after a download
+NOWAIT = os.environ.get("REELCLOUD_NOWAIT") == "1"                     # no room: skip the download (keyed frames stay online)
+
+
+def fetch(rel, names, dest, strip=0):
+    """Download release assets straight into tar -x (no temp file). The laptop's disk runs nearly full, so it first checks that
+    the files + MARGIN fit: waits for room, or with REELCLOUD_NOWAIT=1 returns None at once (nothing downloaded)."""
     dest.mkdir(parents=True, exist_ok=True)
-    need = sum(x["size"] for x in assets(rel) if x["name"] in names) + 600e6
+    need = sum(x["size"] for x in assets(rel) if x["name"] in names) + MARGIN
     while (free := shutil.disk_usage(dest).free) < need:
-        say(f"  waiting for disk space: {free / 1e9:.2f} GB free, need {need / 1e9:.2f} GB"); time.sleep(60)
+        say(f"  not enough disk: {free / 1e9:.2f} GB free, need {need / 1e9:.2f} GB")
+        if NOWAIT:
+            return None
+        time.sleep(60)
     t0 = time.time()
     for n in names:
         dl = subprocess.Popen(["gh", "release", "download", rel["tag_name"], "-R", REPO, "-p", n, "-O", "-"], stdout=subprocess.PIPE)
-        subprocess.run(["tar", "-x", "-C", str(dest)], stdin=dl.stdout, check=True)
+        subprocess.run(["tar", "-x", "-C", str(dest), f"--strip-components={strip}"], stdin=dl.stdout, check=True)
         if dl.wait():
             raise SystemExit(f"download {n} failed")
     return time.time() - t0
+
+
+def pres_names(rel, part):
+    return sorted(x["name"] for x in assets(rel) if re.fullmatch(rf"pres{part}-[0-9a-f]{{12}}(-s\d+)?\.tar", x["name"]) and x["state"] == "uploaded")
+
+
+def pull_pres(pid, part, rel, out=None):
+    """Download the keyed teacher (the pres<N> group online) into work/pres<N>/ and check it against its hash. None = no disk room."""
+    P = proj_dir(pid)
+    names = pres_names(rel, part)
+    if not names:
+        raise SystemExit(f"no keyed frames online for {pid} part {part}")
+    dest = Path(out) if out else P.parent                       # bundle names read projects/<ID>/...: strip "projects/"
+    s = fetch(rel, names, dest, strip=1)
+    if s is None:
+        return None
+    kp = dest / pid / "work" / f"pres{part}"
+    meta = json.loads((kp / "meta.json").read_text()); n = len(list(kp.glob("*.webp")))
+    say(f"  {n} frames in {kp} (meta count {meta['count']}) in {s:.0f} s")
+    if n < meta["count"]:
+        raise SystemExit("frames missing")
+    if not out:
+        h = ghash(f"pres{part}", groups(pid)[f"pres{part}"])
+        if not names[0].startswith(f"pres{part}-{h}"):
+            raise SystemExit(f"downloaded frames hash {h}, online {names[0]}: they differ")
+    return s
 
 
 def report(T, rows, what):
@@ -262,7 +313,7 @@ def stamp():
 
 # ------------------------------------------------------------------ commands
 def cmd_key(a):
-    P = ROOT / "projects" / a.id
+    P = proj_dir(a.id)
     pres = P / "work" / f"pres{a.part}"
     if not a.out and pres.exists() and any(pres.glob("*.webp")) and not a.force:
         raise SystemExit(f"{pres} already has frames (--force to key again and overwrite)")
@@ -276,26 +327,29 @@ def cmd_key(a):
     rel = release(a.id)
     try:
         rows = watch(run); T["cloud"] = time.time() - t0
-        names = sorted(x["name"] for x in assets(rel) if re.fullmatch(rf"{job}-key-s\d+\.tar", x["name"]))
-        if len(names) != a.slices:
-            raise SystemExit(f"{len(names)} of {a.slices} slices online")
-        dest = Path(a.out) if a.out else ROOT
-        T["download"] = fetch(rel, names, dest)
-        kp = dest / "projects" / a.id / "work" / f"pres{a.part}" if a.out else pres
-        meta = json.loads((kp / "meta.json").read_text()); n = len(list(kp.glob("*.webp")))
-        say(f"  {n} frames in {kp} (meta count {meta['count']})")
-        if n < meta["count"]:
-            raise SystemExit("frames missing")
-        if not a.out:                                          # keep them online as the pres<N> group: the render needs no upload
-            g = f"pres{a.part}"; h = ghash(g, groups(a.id)[g])
+        tars = {x["name"]: x for x in assets(rel)}
+        slices = sorted(n for n in tars if re.fullmatch(rf"{job}-key-s\d+\.tar", n))
+        if len(slices) != a.slices or any(n[:-4] + ".sha" not in tars for n in slices):
+            raise SystemExit(f"{len(slices)} of {a.slices} slices online")
+        # each slice sent "<name>\t<sha1>" lines for its files: the group hash without downloading anything
+        lines = []
+        for n in slices:
+            lines += subprocess.run(["gh", "release", "download", rel["tag_name"], "-R", REPO, "-p", n[:-4] + ".sha", "-O", "-"],
+                                    capture_output=True, text=True, check=True).stdout.splitlines()
+        g = f"pres{a.part}"; h = manifest_hash([l for l in lines if l.strip()])
+        if not a.out:                     # file them online as the pres<N> group: the render uploads nothing for the teacher
             for x in assets(rel):
                 if re.fullmatch(rf"{g}-[0-9a-f]{{12}}(-s\d+)?\.tar", x["name"]):
                     delete_asset(x)
-            for x in assets(rel):
-                m = re.fullmatch(rf"{job}-key-(s\d+)\.tar", x["name"])
-                if m:
-                    gh("api", "-X", "PATCH", f"repos/{REPO}/releases/assets/{x['id']}", "-f", f"name={g}-{h}-{m[1]}.tar")
-            names = []
+            for n in slices:
+                s = re.fullmatch(rf"{job}-key-(s\d+)\.tar", n)[1]
+                gh("api", "-X", "PATCH", f"repos/{REPO}/releases/assets/{tars[n]['id']}", "-f", f"name={g}-{h}-{s}.tar")
+            say(f"  keyed frames online as {g}-{h}")
+            T["download"] = pull_pres(a.id, a.part, rel)
+        else:
+            T["download"] = fetch(rel, slices, Path(a.out), strip=1)
+        if T["download"] is None:
+            say(f"  NOT DOWNLOADED (disk): later `reelcloud.py pull {a.id}`"); T["download"] = 0
     finally:
         for x in assets(rel):
             if x["name"].startswith(job + "-"):
@@ -304,8 +358,16 @@ def cmd_key(a):
     report(T, rows, "key")
 
 
+def cmd_pull(a):
+    rel = release(a.id, create=False)
+    if not rel:
+        raise SystemExit(f"nothing online for {a.id}")
+    s = pull_pres(a.id, a.part, rel)
+    say("not enough disk: nothing downloaded" if s is None else "done")
+
+
 def cmd_render(a):
-    P = ROOT / "projects" / a.id
+    P = proj_dir(a.id)
     if not (P / "src" / "render.mjs").exists():
         raise SystemExit(f"no project at {P}")
     T = {"start": time.time()}
@@ -352,8 +414,9 @@ def main():
         p.add_argument("--slices", type=int, default=12); p.add_argument("--out", help="unpack here instead of into the project")
         if name == "key":
             p.add_argument("--force", action="store_true")
+    p = sp.add_parser("pull"); p.add_argument("id"); p.add_argument("--part", default="1")
     a = ap.parse_args()
-    {"push": cmd_push, "clean": cmd_clean, "key": cmd_key, "render": cmd_render}[a.cmd](a)
+    {"push": cmd_push, "clean": cmd_clean, "key": cmd_key, "render": cmd_render, "pull": cmd_pull}[a.cmd](a)
 
 
 if __name__ == "__main__":

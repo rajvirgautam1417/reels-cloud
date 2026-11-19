@@ -32,8 +32,10 @@ s = importlib.util.spec_from_file_location("kp", P / "render" / "key_presenter.p
 EOF
   echo "projects/$ID/work/pres$PART/meta.json" >> "$LIST"
 fi
-OUT=$(printf "%s-key-s%02d.tar" "$JOB" "$I")
-tar -cf "$OUT" -C ~/arts-reels -T "$LIST"
-echo "slice $I: $((B - A)) frames in $S s = $(python -c "print(round($((B - A))/max($S,1),2))") frames/s on $C cores, $(du -h "$OUT" | cut -f1)"
-gh release upload "$REL" -R "$GITHUB_REPOSITORY" --clobber "$OUT"
+OUT=$(printf "%s-key-s%02d" "$JOB" "$I")
+tar -cf "$OUT.tar" -C ~/arts-reels -T "$LIST"
+# "<name>\t<sha1>" per file: the laptop works out the pres<N> group hash from these without downloading the frames
+(cd ~/arts-reels && tr '\n' '\0' < "$LIST" | xargs -0 sha1sum | awk '{print $2 "\t" $1}') > "$OUT.sha"
+echo "slice $I: $((B - A)) frames in $S s = $(python -c "print(round($((B - A))/max($S,1),2))") frames/s on $C cores, $(du -h "$OUT.tar" | cut -f1)"
+gh release upload "$REL" -R "$GITHUB_REPOSITORY" --clobber "$OUT.tar" "$OUT.sha"
 echo "| key slice $I | $((B - A)) frames | $S s | $C cores |" >> "$GITHUB_STEP_SUMMARY"
