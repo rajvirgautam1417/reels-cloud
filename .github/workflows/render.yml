@@ -1,0 +1,50 @@
+# Render one part of a reel in the cloud: N slices on N GitHub machines at once, then one job joins them,
+# mixes the sound (the project's own render/mix.py) and adds the end page (render/append_end.py).
+# Started by reelcloud.py (laptop), which uploaded the project as bundle.tar to the release <tag>.
+name: render
+run-name: render ${{ inputs.tag }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:     { description: "release tag holding bundle.tar", required: true, type: string }
+      project: { description: "project id, e.g. POL-C7-2M-04",  required: true, type: string }
+      part:    { description: "part number",                   default: "1", type: string }
+      chunks:  { description: "slice indexes as JSON, e.g. [0,1,2,3,4,5]", default: "[0,1,2,3,4,5]", type: string }
+
+permissions:
+  contents: write          # upload slices and the result to the release
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ inputs.tag }}
+  ID: ${{ inputs.project }}
+  PART: ${{ inputs.part }}
+  CHROME: /usr/bin/google-chrome
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: true
+      matrix:
+        chunk: ${{ fromJson(inputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash worker/setup.sh
+      - run: bash worker/fetch.sh
+      - run: bash worker/render_chunk.sh "${{ matrix.chunk }}" "${{ strategy.job-total }}"
+
+  join:
+    needs: render
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install --quiet numpy pillow
+      - run: bash worker/setup.sh
+      - run: bash worker/fetch.sh
+      - run: bash worker/join.sh
