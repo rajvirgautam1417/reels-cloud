@@ -16,6 +16,7 @@ render: 12 machines render one time slice each, one joins them + mix.py + append
 final/stems/ come back. Each run deletes its own files online after downloading; `clean` removes the project's bundles.
 Needs `gh` logged in with the repo + workflow scopes.
 """
+from concurrent.futures import ThreadPoolExecutor
 import argparse, fcntl, hashlib, http.client, json, os, re, shutil, subprocess, sys, tarfile, threading, time, urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
@@ -258,11 +259,15 @@ def fetch(rel, names, dest, strip=0):
             return None
         time.sleep(60)
     t0 = time.time()
-    for n in names:
-        dl = subprocess.Popen(["gh", "release", "download", rel["tag_name"], "-R", REPO, "-p", n, "-O", "-"], stdout=subprocess.PIPE)
-        subprocess.run(["tar", "-x", "-C", str(dest), f"--strip-components={strip}"], stdin=dl.stdout, check=True)
-        if dl.wait():
-            raise SystemExit(f"download {n} failed")
+    def one(n):                     # GitHub serves each asset over one slow connection (~70-180 KB/s at times): fetch slices side by side
+        for attempt in range(3):
+            dl = subprocess.Popen(["gh", "release", "download", rel["tag_name"], "-R", REPO, "-p", n, "-O", "-"], stdout=subprocess.PIPE)
+            tx = subprocess.run(["tar", "-x", "-C", str(dest), f"--strip-components={strip}"], stdin=dl.stdout)
+            if dl.wait() == 0 and tx.returncode == 0:
+                return
+        raise SystemExit(f"download {n} failed 3 times")
+    with ThreadPoolExecutor(max_workers=min(12, len(names))) as ex:
+        list(ex.map(one, names))
     return time.time() - t0
 
 
