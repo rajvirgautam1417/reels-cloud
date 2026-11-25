@@ -16,4 +16,10 @@ if [ -f "$R" ]; then
   sed -i 's#"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"#process.env.CHROME#' "$R"
   grep -q "process.env.CHROME" "$R" || { echo "render.mjs: Chrome path not found to replace"; exit 1; }
 fi
+E=~/arts-reels/projects/$ID/src/engine.js
+if [ -n "${RENDER_FPS:-}" ] && [ -f "$E" ]; then          # user 2026-11-25: render at 30 fps, not 50 (the page's own FPS constant)
+  sed -i -E "s/^const FPS = [0-9]+,/const FPS = ${RENDER_FPS},/" "$E"
+  grep -q "^const FPS = ${RENDER_FPS}," "$E" || { echo "engine.js: FPS constant not found to set ${RENDER_FPS}"; exit 1; }
+  echo "engine.js: FPS = ${RENDER_FPS}"
+fi
 echo "fetch $*: $((SECONDS - T0)) s, $(du -sh ~/arts-reels | cut -f1)"

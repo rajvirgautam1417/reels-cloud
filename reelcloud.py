@@ -224,9 +224,9 @@ def ts(s):
     return time.mktime(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ")) if s else None
 
 
-def dispatch(wf, pid, part, job, slices):
+def dispatch(wf, pid, part, job, slices, extra=()):
     gh("workflow", "run", wf, "-R", REPO, "-f", f"project={pid}", "-f", f"part={part}", "-f", f"job={job}",
-       "-f", f"slices={json.dumps(list(range(slices)))}")
+       "-f", f"slices={json.dumps(list(range(slices)))}", *[x for kv in extra for x in ("-f", kv)])
     title = f"{wf.split('.')[0]} {job}"
     for _ in range(60):
         for r in json.loads(gh("run", "list", "-R", REPO, "-w", wf, "-L", "20", "--json", "databaseId,displayTitle")):
@@ -388,10 +388,10 @@ def cmd_render(a):
     if not (P / "src" / "render.mjs").exists():
         raise SystemExit(f"no project at {P}")
     T = {"start": time.time()}
-    say(f"{a.id} part {a.part}: render on {a.slices} machines")
+    say(f"{a.id} part {a.part}: render at {a.fps} fps on {a.slices} machines")
     T["push_mb"], T["push"] = push(a.id)
     job = f"r{a.part}-{stamp()}"
-    t0 = time.time(); run = dispatch("render.yml", a.id, a.part, job, a.slices)
+    t0 = time.time(); run = dispatch("render.yml", a.id, a.part, job, a.slices, [f"fps={a.fps}"])
     rel = release(a.id)
     try:
         rows = watch(run); T["cloud"] = time.time() - t0
@@ -431,6 +431,8 @@ def main():
         p.add_argument("--slices", type=int, default=12); p.add_argument("--out", help="unpack here instead of into the project")
         if name == "key":
             p.add_argument("--force", action="store_true")
+        else:
+            p.add_argument("--fps", default="30", help="render frame rate (default 30, user 2026-11-25; 50 = the page's own)")
     p = sp.add_parser("pull"); p.add_argument("id"); p.add_argument("--part", default="1")
     a = ap.parse_args()
     {"push": cmd_push, "clean": cmd_clean, "key": cmd_key, "render": cmd_render, "pull": cmd_pull}[a.cmd](a)
