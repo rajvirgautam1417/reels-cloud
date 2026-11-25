@@ -23,14 +23,26 @@ from pathlib import Path
 
 ROOT = Path.home() / "arts-reels"
 HERE = Path(__file__).resolve().parent
-REPO = os.environ.get("REELCLOUD_REPO", "RajvirGautam/reels-cloud")
+REPO = os.environ.get("REELCLOUD_REPO", "accjiraarivihan/reels-cloud")     # moved 2026-11-25 (RajvirGautam's free minutes ran out)
+ACCOUNT = os.environ.get("REELCLOUD_ACCOUNT", REPO.split("/")[0])
+_ENV = {}
+
+
+def ghenv():
+    """gh's environment with the repo owner's token: the laptop's gh stays on its own default account (RajvirGautam)."""
+    if not _ENV:
+        r = subprocess.run(["gh", "auth", "token", "-h", "github.com", "-u", ACCOUNT], capture_output=True, text=True)
+        if r.returncode or not r.stdout.strip():
+            raise SystemExit(f"gh has no login for {ACCOUNT}: add it with `gh auth login` (then `gh auth switch -u RajvirGautam`)")
+        _ENV.update(os.environ, GH_TOKEN=r.stdout.strip())
+    return _ENV
 DROP = {"Output", "final", "Clip review", "Design frames", "HeyGen", "design", ".claude"}   # not read by key or render
 GROUP_RE = r"(static|code|frames|clips|inbox|pres\d+)"
 
 
 # ------------------------------------------------------------------ helpers
 def gh(*a, check=True):
-    r = subprocess.run(["gh", *a], capture_output=True, text=True)
+    r = subprocess.run(["gh", *a], capture_output=True, text=True, env=ghenv())
     if check and r.returncode:
         raise SystemExit(f"gh {' '.join(a[:3])}: {r.stderr.strip()}")
     return r.stdout
@@ -127,7 +139,7 @@ class Count:
 
 def release(pid, create=True):
     tag = f"proj-{pid}"
-    r = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/{tag}"], capture_output=True, text=True)
+    r = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/{tag}"], capture_output=True, text=True, env=ghenv())
     if r.returncode == 0:
         return json.loads(r.stdout)
     if not create:
@@ -156,7 +168,7 @@ def upload(rel, name, files):
     u = urllib.parse.urlparse(rel["upload_url"].split("{")[0] + "?" + urllib.parse.urlencode({"name": name}))
     c = http.client.HTTPSConnection(u.netloc, timeout=900)
     c.putrequest("POST", f"{u.path}?{u.query}")
-    for k, v in {"Authorization": f"Bearer {gh('auth', 'token').strip()}", "Accept": "application/vnd.github+json",
+    for k, v in {"Authorization": f"Bearer {ghenv()['GH_TOKEN']}", "Accept": "application/vnd.github+json",
                  "Content-Type": "application/x-tar", "Content-Length": str(size)}.items():
         c.putheader(k, v)
     c.endheaders()
@@ -261,7 +273,7 @@ def fetch(rel, names, dest, strip=0):
     t0 = time.time()
     def one(n):                     # GitHub serves each asset over one slow connection (~70-180 KB/s at times): fetch slices side by side
         for attempt in range(3):
-            dl = subprocess.Popen(["gh", "release", "download", rel["tag_name"], "-R", REPO, "-p", n, "-O", "-"], stdout=subprocess.PIPE)
+            dl = subprocess.Popen(["gh", "release", "download", rel["tag_name"], "-R", REPO, "-p", n, "-O", "-"], stdout=subprocess.PIPE, env=ghenv())
             tx = subprocess.run(["tar", "-x", "-C", str(dest), f"--strip-components={strip}"], stdin=dl.stdout)
             if dl.wait() == 0 and tx.returncode == 0:
                 return
@@ -340,7 +352,7 @@ def cmd_key(a):
         lines = []
         for n in slices:
             lines += subprocess.run(["gh", "release", "download", rel["tag_name"], "-R", REPO, "-p", n[:-4] + ".sha", "-O", "-"],
-                                    capture_output=True, text=True, check=True).stdout.splitlines()
+                                    capture_output=True, text=True, check=True, env=ghenv()).stdout.splitlines()
         g = f"pres{a.part}"; h = manifest_hash([l for l in lines if l.strip()])
         if not a.out:                     # file them online as the pres<N> group: the render uploads nothing for the teacher
             for x in assets(rel):
