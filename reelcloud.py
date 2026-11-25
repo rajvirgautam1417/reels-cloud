@@ -42,7 +42,11 @@ GROUP_RE = r"(static|code|frames|clips|inbox|pres\d+)"
 
 # ------------------------------------------------------------------ helpers
 def gh(*a, check=True):
-    r = subprocess.run(["gh", *a], capture_output=True, text=True, env=ghenv())
+    for attempt in range(4):              # a brief network error (timeout, reset) must not end a run whose cloud work is fine (UP-GEO-C2-2M-04)
+        r = subprocess.run(["gh", *a], capture_output=True, text=True, env=ghenv())
+        if r.returncode == 0 or not check or "HTTP 4" in r.stderr:
+            break
+        time.sleep(5 * (attempt + 1))
     if check and r.returncode:
         raise SystemExit(f"gh {' '.join(a[:3])}: {r.stderr.strip()}")
     return r.stdout
