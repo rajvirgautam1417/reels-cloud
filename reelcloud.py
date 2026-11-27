@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path.home() / "arts-reels"
 HERE = Path(__file__).resolve().parent
-REPO = os.environ.get("REELCLOUD_REPO", "accjiraarivihan/reels-cloud")     # moved 2026-11-25 (RajvirGautam's free minutes ran out)
+REPO = os.environ.get("REELCLOUD_REPO", "rajvirgautam8859-ux/reels-cloud")   # moved 2026-11-27 (accjiraarivihan used up; before that RajvirGautam, 2026-11-25)
 ACCOUNT = os.environ.get("REELCLOUD_ACCOUNT", REPO.split("/")[0])
 _ENV = {}
 
@@ -67,7 +67,7 @@ def group_of(rel):
     if top == "flow":
         if len(parts) > 2 and parts[1] == "frames":
             return "frames"
-        return "clips" if len(parts) == 2 and rel.suffix == ".mp4" else None
+        return "clips" if len(parts) == 2 and rel.suffix == ".mp4" and not rel.name.startswith("_") else None   # J135: flow/_new_*.mp4 = a Flow download in flight (it vanished mid-push)
     if top == "inbox":
         return "inbox"
     if top == "work":
@@ -334,6 +334,8 @@ def stamp():
 
 # ------------------------------------------------------------------ commands
 def cmd_key(a):
+    if (HERE / ".LOCAL_ONLY").exists() if "HERE" in globals() else (Path(__file__).resolve().parent / ".LOCAL_ONLY").exists():
+        raise SystemExit("cloud/.LOCAL_ONLY exists: cloud keying is off (Actions minutes used up, 2026-11-27); key locally (tools/already_keyed_local.py)")
     P = proj_dir(a.id)
     pres = P / "work" / f"pres{a.part}"
     if not a.out and pres.exists() and any(pres.glob("*.webp")) and not a.force:
