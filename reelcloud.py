@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path.home() / "arts-reels"
 HERE = Path(__file__).resolve().parent
-REPO = os.environ.get("REELCLOUD_REPO", "rajvirgautam8859-ux/reels-cloud")   # moved 2026-11-27 (accjiraarivihan used up; before that RajvirGautam, 2026-11-25)
+REPO = os.environ.get("REELCLOUD_REPO", "rajvirgautam1417/reels-cloud")   # moved 2026-12-07 (rajvirgautam8859-ux used up); before: 8859-ux 2026-11-27, accjiraarivihan, RajvirGautam
 ACCOUNT = os.environ.get("REELCLOUD_ACCOUNT", REPO.split("/")[0])
 _ENV = {}
 
